@@ -1,0 +1,21 @@
+# data and outputs (large, never committed)
+data/
+*.mp4
+*.mkv
+*.npy
+*.npz
+*.tif
+*.pkl
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
