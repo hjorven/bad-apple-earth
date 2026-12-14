@@ -79,7 +79,7 @@ no window is used twice in the same frame (uniqueness):
   previous frame). This avoids confetti of unrelated colours along edges.
 * *Usage penalty.* ``usage * log1p(uses[w])`` where ``uses`` counts how
   often a window was newly placed, decayed by ``--usage-decay`` per frame.
-  This spreads the 100k windows over the whole video instead of reusing the
+  This spreads the ~147k windows over the whole video instead of reusing the
   same favourites.
 
 **Rendering.** Big tiles (levels below ``--hires-levels``) come from a
