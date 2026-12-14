@@ -1,120 +1,104 @@
-# Bad Apple!! — Earth Edition
+<p align="center">
+  <img src="docs/banner.svg" alt="Bad Apple Earth: The Bad Apple!! video, rebuilt from real Sentinel-2 satellite images." width="100%">
+</p>
 
-**Bad Apple!! drawn entirely with real satellite images.**
-Every frame of the shadow-art video is rebuilt from ~147,000 true-color
-Sentinel-2 windows (3.84 × 3.84 km each, 10 m/px) taken from 147 scenes around
-the world: deserts, river deltas, rice paddies, fjords, salt lakes, pivot
-irrigation fields. Bright parts of the video become naturally bright land
-(sand, salt, dry fields), dark parts become naturally dark land (forest, deep
-water). The tiles are **not recolored**; they are only selected and placed.
+<p align="center">
+  <a href="docs/how-it-works.md"><b>How it works</b></a> ·
+  <a href="https://jorven.de">jorven.de</a> ·
+  <a href="#run-locally">Run locally</a>
+</p>
 
-![Viewer layout](docs/images/viewer.jpg)
+The Bad Apple!! video, rebuilt from real Sentinel-2 satellite images.
 
-The final video uses an **adaptive quadtree**. Flat areas get large 180 px
-tiles, so the landscapes stay recognizable. Only the sharp edges of the
-silhouette are subdivided, down to 22 px tiles. The tile matching runs on the
-GPU via OpenCL: about 3.5 TFLOP/s of tiled SGEMM with a closed-form tone
-fit and top-k selection. A full 6,572-frame plan takes a few minutes.
+## Features
 
-## Evolution
+- Bright parts of the video are drawn with land that is bright from above
+  (sand, dry fields), dark parts with land that is dark (forest, deep
+  water). Every tile is a 3.84 × 3.84 km piece of a real place.
+- 147 Sentinel-2 L2A scenes from 38 regions, listed in
+  [`scenes/scenes.json`](scenes/scenes.json): river deltas, salt lakes,
+  fjords, pivot irrigation, rice paddies, dunes. Recorded between June 2024
+  and March 2025.
+- Each scene is cut into 384 px windows (3.84 km at 10 m per pixel) with a
+  256 px stride. Windows with no-data, clouds, blank water or no straight
+  structure are dropped. The published run kept 146,751 windows from 138
+  of the scenes.
+- An adaptive quadtree: 8 × 6 large tiles per frame, split down to 64 × 48
+  only where the silhouette has a sharp edge. In the 1440p viewer the tiles
+  are 213, 107, 53 and 27 px wide.
+- Tiles keep their own colours. All windows get the same mild style (local
+  contrast on lightness, +12 % saturation). On top of that the matcher may
+  change a tile's contrast by −15 % to +20 % and brighten it by at most 2 %.
+- GPU matching through OpenCL, called with `ctypes` (no PyOpenCL, no
+  PyTorch). Every window is tested in 8 orientations (4 rotations, each
+  also mirrored), so each detailed tile is compared with about 1.17 million
+  candidates.
+- A viewer layout (1080p or 1440p) with the original frame, the regions in
+  the current frame and a world map of where every visible tile comes from.
 
-This project took many attempts. Every image below is the **same moment
-(0:54)** of the video, rendered by each version along the way.
+<p align="center">
+  <img src="docs/images/viewer.jpg" alt="Frame 1620 (0:54) in the viewer: on the left the silhouette drawn with green fields, forest and water around a figure made of desert tiles; on the right the original black and white frame, the regions in this frame and a world map with the origin of each tile" width="100%">
+</p>
 
-| | |
-|:-:|:-:|
-| ![](docs/images/evolution/00_original.jpg) | ![](docs/images/evolution/01_landsat_threshold.jpg) |
-| **Original** frame 1620 | **1 · Landsat threshold:** for each frame, find one Landsat/HLS patch whose blurred, thresholded land/water mask looks like the silhouette (FAISS + chamfer re-ranking) |
-| ![](docs/images/evolution/02_contour_match.jpg) | ![](docs/images/evolution/03_edge_match.jpg) |
-| **2 · Contour overlay:** the best-matching full-resolution scene, with the silhouette drawn on top. It reads well only because of the drawn outline | **3 · Edge matching:** no drawing at all; scenes are chosen by how well their real edges (rivers, roads, fields) line up with the frame |
-| ![](docs/images/evolution/04_closest_surface.jpg) | ![](docs/images/evolution/05_falsecolor.jpg) |
-| **4 · "Closest Landsat surface":** a viewer showing one real scene per frame with coordinates. Honest, but the figure is gone | **5 · Style experiments:** contrast-boosted and false-color renderings of the same matches |
-| ![](docs/images/evolution/06_geo_tile_mosaic.jpg) | ![](docs/images/evolution/07_gpu_grid_toned.jpg) |
-| **6 · Geo tile mosaic (5 × 4):** first mosaic. Big tiles, beautiful landscapes, but too coarse to show the figure | **7 · GPU grid (32 × 24):** rewritten on OpenCL. The whole video now takes minutes instead of hours. The tone model re-lights every tile, so the figure is sharp but the tiles look washed out and lose their "satellite" feel |
-| ![](docs/images/evolution/08_land_lines.jpg) | ![](docs/images/evolution/09_natural_grid.jpg) |
-| **8 · Land Lines:** inspired by Google's *Land Lines*. Freely rotated tiles laid along the contour, overlapping | **9 · Natural grid (12 × 9):** tiles keep their true colors and are chosen for their *natural* brightness. The satellite look is back |
-| ![](docs/images/evolution/10_earth_mask.jpg) | ![](docs/images/evolution/11_quadtree_v1.jpg) |
-| **10 · Earth mask:** the silhouette cut out of one bright landscape and laid over one dark landscape. Clean, but too simple | **11 · Adaptive quadtree:** large tiles where the frame is flat, small tiles only along edges |
-| ![](docs/images/evolution/12_final.jpg) | |
-| **12 · Final:** quadtree v2. It splits only at sharp edges, inherits tiles from parent nodes, keeps colors coherent and uses full-resolution tiles, all shown in the viewer layout | |
+## The hard part
 
-## How it works
+Making the figure readable without turning the satellite images into grey
+paint. The first versions either found one landscape that roughly looked
+like the frame, or re-toned every tile until the figure was sharp and the
+tiles no longer looked like Earth. The tone model
+in [`opencl.py`](src/badapple_earth/opencl.py) fits contrast and brightness
+per tile in closed form inside the GPU matrix multiply, but keeps both in a
+narrow range and penalises any change, so a tile is chosen because it is
+already the right brightness. The quadtree in
+[`quadtree.py`](src/badapple_earth/quadtree.py) splits a node only at
+sharp edges, with hysteresis and a minimum lifetime of 6 frames, so soft
+areas stay as large, recognisable landscapes and the structure does not
+flicker. The [evolution page](docs/evolution.md) shows the same frame from
+all twelve versions it took to get there.
 
-```
-Sentinel-2 L2A scenes ──► 384 px windows ──► 128 px tiles + features ─┐
-     (bae fetch)            (bae windows)          (bae prep)            │
-                                                                         ▼
-Bad Apple frames ──► per-node targets ──► GPU top-k matching ──► temporal assignment ──► render
-                       (quadtree split)      (OpenCL SGEMM)       (stay / usage / unique)   (viewer)
-```
+## Tech stack
 
-1. **Tile index.** Each scene is cut into overlapping 384 px windows (stride
-   256 px). Windows that are empty, washed out, nodata, or without any
-   structure are rejected. The rest are stored as 128 px BGR tiles, together
-   with their georeference.
-2. **Features.** Every tile in all 8 orientations (D4: 4 rotations × mirror)
-   is described by a 16 × 16 luminance thumbnail plus its x/y gradients. The
-   gradient part is folded into a 256 × 256 matrix `M = I + w²(GxᵀGx + GyᵀGy)`.
-   This way the GPU compares only 256 values per candidate, but the
-   result is exactly the same distance as with the gradients included.
-3. **Tone model.** A tile `x` may be shown as `y = a·x + b` with `a` in
-   [0.85, 1.2] and almost no lift `b`. The best `a`, `b` for each
-   (target, candidate) pair is solved in closed form inside the GEMM epilogue.
-   The cost includes penalties on `ln²a` and `b²`. So the selection prefers
-   tiles that are *already* the right brightness. This is what keeps natural
-   colors.
-4. **Quadtree.** The frame is covered by an 8 × 6 grid of base nodes. A node
-   splits (down to 64 × 48) only where the silhouette has a *sharp* edge
-   inside it. Soft gradients such as moonlight stay as large tiles. Splits
-   have hysteresis and a minimum lifetime, so the structure does not flicker.
-5. **Matching.** For each leaf node the GPU returns the top-k candidates
-   from ~1.17 million (window, orientation) pairs. Flat nodes, roughly 85 % of the
-   area, use precomputed pools per brightness level instead.
-6. **Temporal assignment.** Each frame is assigned greedily, hardest nodes
-   first, using these rules:
-   - a stay bonus keeps the current tile while it still fits;
-   - a usage penalty spreads the choice over the whole collection;
-   - no tile appears twice in one frame;
-   - a color-coherence penalty keeps neighboring small tiles in similar hues;
-   - newly split nodes inherit windows from the same source scene as their
-     parent, so a large tile seems to break apart instead of being replaced.
-7. **Render.** Large tiles are read at full resolution from the original
-   scenes. The viewer shows the mosaic, the original frame, a "focus tile"
-   with its coordinates and acquisition date, and a world map of where all
-   visible tiles come from.
+- Python 3.10+, NumPy, OpenCV, Pillow
+- rasterio for reading the Cloud-Optimized GeoTIFF scenes, pystac-client for
+  scene search
+- OpenCL kernels for the matching, loaded through `ctypes`
+- ffmpeg for decoding the source video and encoding the result (x264, or
+  VAAPI on the GPU)
+- Scene data from [Earth Search](https://github.com/Element84/earth-search)
+  by Element 84 (Sentinel-2 on AWS Open Data, no account needed)
 
-A simpler **uniform grid** mode (`bae grid`, e.g. 12 × 9 or 16 × 12) is
-included as well.
+## Run locally
 
-## Requirements
+Requirements:
 
 | What | Why |
-|------|-----|
-| Linux (tested on Fedora 45), Python ≥ 3.10 | |
-| A GPU with an **OpenCL** driver | tile matching. Tested on AMD RX 7600 XT (ROCm OpenCL); Mesa rusticl, NVIDIA and Intel compute runtimes should also work |
-| **ffmpeg** | frame decoding and video encoding; VAAPI hardware encoding is optional |
-| ~60 GB of disk space | 147 scenes × ~300 MB (44 GB), plus ~12 GB index, features and frames |
+| --- | --- |
+| Linux, Python 3.10 or newer | tested on Fedora 45 |
+| A GPU with an OpenCL driver | tile matching. Tested on an AMD RX 7600 XT (ROCm OpenCL). Mesa rusticl, NVIDIA and Intel drivers should work too |
+| ffmpeg | decoding the video, encoding the result |
+| Noto Sans or DejaVu Sans fonts (regular and mono) | text in the viewer layout |
+| About 80 GB of free disk | 147 scenes of about 300 MB (44 GB), about 12 GB for index, features and frames, and `bae fetch` keeps 20 GB free (`--free-gb`) |
 | 16 GB RAM | |
-| The Bad Apple!! video | not included; any 4:3 copy works, e.g. 480 × 360 |
+| A copy of the Bad Apple!! video | not included. Any 4:3 copy works, for example 480 × 360 |
 
-### Install system packages
+System packages:
 
 ```bash
-# Fedora
-sudo dnf install ffmpeg python3-pip clinfo
-sudo dnf install rocm-opencl          # AMD (or: mesa-libOpenCL + RUSTICL_ENABLE=radeonsi)
+# Fedora (ffmpeg from RPM Fusion: Fedora's own ffmpeg-free has no libx264)
+sudo dnf install ffmpeg python3-pip clinfo dejavu-sans-fonts dejavu-sans-mono-fonts
+sudo dnf install rocm-opencl          # AMD (or: mesa-libOpenCL, then run with RUSTICL_ENABLE=radeonsi)
 
 # Ubuntu / Debian
-sudo apt install ffmpeg python3-venv clinfo
-sudo apt install mesa-opencl-icd      # AMD/Intel via rusticl, or install ROCm / NVIDIA drivers
+sudo apt install ffmpeg python3-venv clinfo fonts-dejavu-core
+sudo apt install mesa-opencl-icd      # AMD/Intel via rusticl, or install ROCm / the NVIDIA driver
 
 # Arch
-sudo pacman -S ffmpeg python clinfo opencl-mesa   # or rocm-opencl-runtime / opencl-nvidia
+sudo pacman -S ffmpeg python clinfo ttf-dejavu opencl-mesa   # or rocm-opencl-runtime / opencl-nvidia
 ```
 
-Check that a GPU shows up: `clinfo -l`.
+`clinfo -l` must list a GPU device.
 
-### Install the package
+Install the package:
 
 ```bash
 git clone https://github.com/hjorven/bad-apple-earth.git
@@ -123,24 +107,43 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -e .
 ```
 
-## Usage
+Check the GPU with the built-in self-test. It runs the OpenCL matcher on
+random data and compares the result with a NumPy reference:
 
 ```bash
-export BAE_DATA=/path/to/big/disk/bae_data     # all large files go here
-export BAE_VIDEO=/path/to/badapple.mp4
-
-bae fetch        # download the 147 Sentinel-2 scenes (~44 GB, resumable)
-bae windows      # cut ~147k windows -> index/bgr128.npy, meta.json, latlon.npy
-bae prep         # decode the video, build tile features (~3.6 GB)
-
-bae quadtree plan               # GPU matching + temporal assignment
-bae quadtree hires --hires-size 256   # full-resolution cache for the large tiles
-bae viewer --frames 400,1500    # preview stills (look at them!)
-bae viewer --video --scale 1.3333   # full video, 2560x1440 viewer layout
-bae youtube $BAE_DATA/out/<viewer video>.mp4 --thumb-frame 3000 --preview
+python -m badapple_earth.opencl
 ```
 
-Uniform grid instead of the quadtree:
+Run the pipeline. All large files go to `$BAE_DATA`:
+
+```bash
+export BAE_DATA=/path/to/big/disk/bae_data
+export BAE_VIDEO=/path/to/badapple.mp4
+
+bae fetch                                  # download the 147 scenes (~44 GB, resumable)
+bae windows                                # cut the windows -> $BAE_DATA/index/
+bae prep                                   # decode the video, build tile features
+bae quadtree plan                          # GPU matching and tile assignment
+bae quadtree hires --hires-size 256        # full-resolution cache for the large tiles
+bae viewer --frames 400,1500               # a few still frames to check first
+bae viewer --video --scale 1.3333          # the full video at 2560 × 1440
+bae youtube "$BAE_DATA/out/bad_apple_qt_v2_viewer_1440p.mp4" --thumb-frame 3000 --preview
+```
+
+Every command has `--help`. Times for the full video (6,572 frames) on the
+machine the published version was made on (Ryzen, 16 threads, RX 7600 XT):
+
+| Step | Time |
+| --- | --- |
+| `fetch` (44 GB) | depends on the connection, about 11 MB/s per worker |
+| `windows` | 2 min |
+| `prep` | 25 s |
+| `quadtree plan` | 8.5 min |
+| `quadtree hires --hires-size 256` | 15 s |
+| `viewer --video --scale 1.3333` | 4 min |
+| `youtube` | 3 min |
+
+A simpler uniform grid (for example 12 × 9) is included too:
 
 ```bash
 bae grid search --cols 12 --rows 9
@@ -148,60 +151,58 @@ bae grid assign --cols 12 --rows 9
 bae grid-render --run grid_12x9_F16_g1 --layout split
 ```
 
-Every command has `--help`. Measured times for the full video on a Ryzen
-(16 threads) with an RX 7600 XT:
-
-| Step | Time |
-|------|------|
-| `fetch` (44 GB) | depends on your connection, ~11 MB/s per worker |
-| `windows` (147 scenes → 146,751 windows) | 2 min |
-| `prep` | 25 s |
-| `quadtree plan` (6,572 frames) | 8.5 min |
-| `quadtree hires --hires-size 256` | 15 s |
-| `viewer --video --scale 1.3333` | 4 min |
-| `youtube` | 3 min |
-
-Check the GPU setup first with the built-in self-test, which compares the
-GPU against a NumPy reference:
+To use other places on Earth, search Earth Search for new cloud-free scenes.
+The predefined regions are in [`fetch.py`](src/badapple_earth/fetch.py):
 
 ```bash
-python -m badapple_earth.opencl
+bae search --regions namib_coast,okavango_fan --per-region 4 --out my_scenes.json
+bae fetch --scene-list my_scenes.json
 ```
 
-### Choosing a different set of scenes
+## Project structure
 
-`bae search --regions namib_coast,okavango_fan --per-region 4 --out my_scenes.json`
-queries [Earth Search](https://earth-search.aws.element84.com/v1) (no account
-needed) for cloud-free scenes. The predefined regions are in `fetch.py`. Then
-run `bae fetch --scene-list my_scenes.json`.
-
-## Project layout
-
+```text
+bad-apple-earth/
+├── src/badapple_earth/
+│   ├── cli.py         the `bae` command and its subcommands
+│   ├── paths.py       data locations ($BAE_DATA, $BAE_VIDEO)
+│   ├── fetch.py       scene download and search (Earth Search STAC)
+│   ├── windows.py     scenes -> 128 px windows with georeference and filters
+│   ├── opencl.py      OpenCL kernels: cost matrix with tone fit, top-k, self-test
+│   ├── mosaic.py      video decoding, tile features, uniform grid mode
+│   ├── quadtree.py    quadtree planner, hi-res tile cache, renderer
+│   ├── render.py      grid renderer and ffmpeg encoders
+│   ├── viewer.py      1080p/1440p viewer layout with world map
+│   ├── youtube.py     upload master (H.264 High, BT.709, AAC 320k) and thumbnail
+│   └── assets/        Natural Earth land outlines for the world map
+├── scenes/
+│   └── scenes.json    the 147 scenes used for the published video
+├── docs/              how it works, evolution of the project, images
+└── pyproject.toml     package metadata and the `bae` entry point
 ```
-src/badapple_earth/
-  fetch.py      Sentinel-2 download / search (Earth Search STAC, public COGs)
-  windows.py    scene -> styled 128 px windows, georeference, nodata mask
-  opencl.py     OpenCL kernels via ctypes: cost GEMM with tone fit, top-k
-  mosaic.py     features, frame decoding, uniform-grid search + assignment
-  quadtree.py   adaptive quadtree planner, hi-res cache, renderer
-  render.py     grid renderer, tone application, encoders
-  viewer.py     1080p / 1440p viewer layout with focus tile and world map
-  youtube.py    upload master (H.264 High, BT.709, AAC 320k) + thumbnail
-scenes/scenes.json   the 147 scenes used for the published video
-```
 
-## Credits and licenses
+## Credits
 
-- **Code:** MIT License, see [LICENSE](LICENSE).
-- **Satellite imagery:** Contains modified Copernicus Sentinel data 2024–2025,
-  processed by ESA. The data is accessed through Element 84's Earth Search
-  (AWS Open Data). Sentinel data is free to use under the
-  [Copernicus data policy](https://sentinels.copernicus.eu/documents/247904/690755/Sentinel_Data_Legal_Notice).
-- **World map:** [Natural Earth](https://www.naturalearthdata.com/), public domain.
-- **Bad Apple!!:**
-  - original music by ZUN (Team Shanghai Alice, from *Lotus Land Story*);
-  - arrangement by Alstroemeria Records, feat. nomico;
-  - shadow-art PV by Anira.
+- Satellite imagery: contains modified Copernicus Sentinel data 2024–2025,
+  used under the
+  [Copernicus Sentinel data licence](https://ads.atmosphere.copernicus.eu/licences/ec-sentinel).
+  The scenes are read from Element 84's Earth Search
+  ([Sentinel-2 Cloud-Optimized GeoTIFFs](https://registry.opendata.aws/sentinel-2-l2a-cogs/)
+  on AWS Open Data).
+- World map: [Natural Earth](https://www.naturalearthdata.com/), public domain.
+- Bad Apple!!: original music by ZUN (Team Shanghai Alice, from *Lotus Land
+  Story*), arrangement by Masayoshi Minoshima (Alstroemeria Records) feat.
+  nomico, shadow-art video by Anira. The video is not part of this repository. Respect the rights
+  holders when you publish results.
+- Step 8 of the [evolution](docs/evolution.md) is inspired by
+  [Land Lines](https://experiments.withgoogle.com/land-lines) by Zach
+  Lieberman and Google's Data Arts Team.
 
-  The video is **not** part of this repository. Please respect the rights
-  holders when publishing results.
+## License
+
+Released under the [MIT License](LICENSE). The licence covers the code only,
+not the satellite imagery or the Bad Apple!! video.
+
+---
+
+<p align="center"><sub>Made in Berlin by <a href="https://jorven.de">Jorven</a></sub></p>
